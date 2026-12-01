@@ -3,8 +3,25 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
 <title>RTTNR - Rescued Treasures TNR</title>
 <link rel="stylesheet" href="styles.css">
+<style>
+[hidden]{display:none!important}
+.access-panel{max-width:420px;margin:0 auto;background:#fff;border-radius:12px;padding:24px;box-shadow:0 4px 18px #1f4e7812}
+.access-panel h3{font-size:24px;margin:0 0 10px;color:#1f4e78}
+.access-panel p{line-height:1.5}
+.access-panel label{display:block;font-weight:bold;margin:20px 0 8px}
+.access-panel input{box-sizing:border-box;width:100%;padding:14px;font:20px Arial,Helvetica,sans-serif;border:1px solid #879aaa;border-radius:8px}
+.access-panel input:focus{outline:3px solid #1f4e7833;border-color:#1f4e78}
+.access-panel input[aria-invalid="true"]{border-color:#b42318}
+.access-panel .btn{border:0;width:100%;cursor:pointer;font-size:18px}
+.access-panel .btn:disabled{opacity:.65;cursor:wait}
+.access-status{min-height:24px;margin-bottom:0;color:#b42318}
+.public-link{text-align:center;font-size:16px}
+.public-link a,.lock-button{color:#1f4e78}
+.lock-button{display:block;margin:24px auto 0;padding:10px 14px;border:1px solid #879aaa;border-radius:8px;background:transparent;font:16px Arial,Helvetica,sans-serif;cursor:pointer}
+</style>
 </head>
 
 <body>
@@ -19,6 +36,20 @@
 
 <main>
 
+<section id="accessGate" class="access-panel" aria-labelledby="accessTitle">
+    <h3 id="accessTitle">Coordinator access</h3>
+    <p>Enter the PIN to open the RTTNR main page.</p>
+    <form id="accessForm">
+        <label for="accessPin">PIN</label>
+        <input id="accessPin" name="pin" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" aria-describedby="accessStatus" required>
+        <button id="accessButton" class="btn" type="submit">Open main page</button>
+        <p id="accessStatus" class="access-status" role="status" aria-live="polite"></p>
+    </form>
+    <p class="public-link"><a href="/join/">Apply to join RTTNR</a></p>
+    <noscript><p>Enable JavaScript to check the PIN and open this page.</p></noscript>
+</section>
+
+<section id="operations" aria-label="RTTNR operations" hidden>
 <a class="btn" href="https://docs.google.com/spreadsheets/d/1S3qYysgO_TKHCJNUaZDfPKlxaIYHPDi7nRY6rPdnGWY/edit?usp=sharing">
 📋 Operations Database
 </a>
@@ -48,6 +79,9 @@
 <span>Coming Soon</span>
 </a>
 
+<button id="lockPage" class="lock-button" type="button">Lock main page</button>
+</section>
+
 </main>
 
 <footer>
@@ -58,5 +92,119 @@
 
 </div>
 
+<script>
+(() => {
+    'use strict';
+    // Use the same live Settings service as the volunteer website.
+    // This script is loaded only by the main page; subpages have no PIN gate.
+    const SETTINGS_URL = 'https://script.google.com/macros/s/AKfycbxjbnFhs4Q0dUt9PGbd1z8PlRTzCwu-c6ge2ZsAj9-HqYsdcs_Sj26zql_hXSzZGG_b/exec?action=settings';
+    const SESSION_KEY = 'rttnr.main.access.v1';
+    const gate = document.getElementById('accessGate');
+    const operations = document.getElementById('operations');
+    const form = document.getElementById('accessForm');
+    const input = document.getElementById('accessPin');
+    const button = document.getElementById('accessButton');
+    const status = document.getElementById('accessStatus');
+
+    const normalize = value => String(value ?? '').trim().toLowerCase();
+
+    function storedAccess(value) {
+        try {
+            if (value === undefined) return sessionStorage.getItem(SESSION_KEY);
+            if (value) sessionStorage.setItem(SESSION_KEY, value);
+            else sessionStorage.removeItem(SESSION_KEY);
+        } catch (_) { /* Access still works when browser storage is unavailable. */ }
+        return null;
+    }
+
+    async function fingerprint(pin) {
+        const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(pin));
+        return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    }
+
+    async function currentPin() {
+        const controller = new AbortController();
+        const timeout = setTimeout(() => controller.abort(), 15000);
+        try {
+            const response = await fetch(SETTINGS_URL, {cache: 'no-store', credentials: 'omit', signal: controller.signal});
+            if (!response.ok) throw new Error('Settings unavailable');
+            const settings = await response.json();
+            const pin = normalize(settings.RTTNRAccessPIN);
+            if (!pin) throw new Error('Access is not configured');
+            return pin;
+        } finally {
+            clearTimeout(timeout);
+        }
+    }
+
+    function showOperations() {
+        input.value = '';
+        status.textContent = '';
+        input.removeAttribute('aria-invalid');
+        gate.hidden = true;
+        operations.hidden = false;
+        operations.querySelector('a').focus();
+    }
+
+    function setBusy(busy) {
+        button.disabled = busy;
+        input.disabled = busy;
+        button.textContent = busy ? 'Checking PIN…' : 'Open main page';
+    }
+
+    form.addEventListener('submit', async event => {
+        event.preventDefault();
+        const entered = normalize(input.value);
+        if (!entered) { input.focus(); return; }
+        setBusy(true);
+        status.textContent = '';
+        input.removeAttribute('aria-invalid');
+        try {
+            const expected = await currentPin();
+            if (entered !== expected) {
+                storedAccess(null);
+                input.setAttribute('aria-invalid', 'true');
+                status.textContent = 'That PIN didn’t match. Please try again.';
+                return;
+            }
+            // Remember this tab only, without saving the PIN itself.
+            try { storedAccess(await fingerprint(expected)); } catch (_) { storedAccess(null); }
+            showOperations();
+        } catch (_) {
+            storedAccess(null);
+            status.textContent = 'Unable to check the PIN. Please try again.';
+        } finally {
+            setBusy(false);
+            if (!gate.hidden) { input.focus(); input.select(); }
+        }
+    });
+
+    document.getElementById('lockPage').addEventListener('click', () => {
+        storedAccess(null);
+        operations.hidden = true;
+        gate.hidden = false;
+        input.focus();
+    });
+
+    // Recheck Settings on every return, so a changed PIN expires saved access.
+    if (storedAccess()) {
+        setBusy(true);
+        (async () => {
+            try {
+                const expected = await currentPin();
+                if (storedAccess() === await fingerprint(expected)) showOperations();
+                else storedAccess(null);
+            } catch (_) {
+                storedAccess(null);
+                status.textContent = 'Unable to check the PIN. Please try again.';
+            } finally {
+                setBusy(false);
+            }
+        })();
+    }
+})();
+</script>
+
 </body>
 </html>
+
